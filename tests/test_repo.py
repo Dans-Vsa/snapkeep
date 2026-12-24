@@ -1,0 +1,79 @@
+import hashlib
+import json
+from unittest import mock
+
+from snapkeep.repo import CHUNK, Repo, RepoError
+
+from .helpers import TempCase
+
+
+class RepoTest(TempCase):
+    def test_init_refuses_a_folder_with_files(self):
+        self.write("a.txt", b"a")
+        with self.assertRaises(RepoError):
+            Repo.init(self.source)
+        self.assertEqual([p.name for p in self.source.iterdir()], ["a.txt"])
+
+    def test_open_rejects_other_folders_and_newer_formats(self):
+        with self.assertRaisesRegex(RepoError, "not a snapkeep repository"):
+            Repo.open(self.source)
+        (self.repo.path / "config.json").write_text(json.dumps({"format": 99}))
+        with self.assertRaisesRegex(RepoError, "format 99"):
+            Repo.open(self.repo.path)
+
+    def test_object_round_trip(self):
+        for data in (b"", b"hello", b"\0" * (3 * CHUNK + 7)):
+            with self.subTest(size=len(data)):
+                digest, size, _ = self.repo.add_file(self.write("f", data))
+                self.assertEqual((digest, size), (hashlib.sha256(data).hexdigest(), len(data)))
+                out = self.root / f"out{size}"
+                self.repo.extract(digest, out)
+                self.assertEqual(out.read_bytes(), data)
+
+    def test_same_content_is_stored_once(self):
+        first = self.repo.add_file(self.write("a", b"same"))
+        second = self.repo.add_file(self.write("b", b"same"))
+        self.assertGreater(first[2], 0)
+        self.assertEqual(second[2], 0)
+        self.assertEqual(len(self.objects()), 1)
+        self.assertEqual(list(self.repo.tmp.iterdir()), [])
+
+    def test_damaged_or_missing_object_leaves_no_file(self):
+        digest, _, _ = self.repo.add_file(self.write("a", b"important data"))
+        good = self.objects()[0].read_bytes()
+        out = self.root / "out"
+        other = self.repo.add_file(self.write("b", b"other"))[0]
+        swapped = self.repo._object_path(other).read_bytes()
+        for bad in (b"garbage", b"", good[:-6], swapped):
+            with self.subTest(bad=bad):
+                self.repo._object_path(digest).write_bytes(bad)
+                with self.assertRaisesRegex(RepoError, "damaged"):
+                    self.repo.extract(digest, out)
+                self.assertFalse(out.exists())
+        self.repo._object_path(digest).unlink()
+        with self.assertRaisesRegex(RepoError, "missing"):
+            self.repo.extract(digest, out)
+
+    def test_failed_read_names_the_source_file(self):
+        source = mock.Mock()
+        source.name = "locked.db"
+        source.read.side_effect = PermissionError(13, "Permission denied")
+        with self.assertRaises(PermissionError) as caught:
+            self.repo._read(source)
+        self.assertEqual(caught.exception.filename, "locked.db")
+
+    def test_object_names_cannot_form_paths(self):
+        with self.assertRaisesRegex(RepoError, "invalid object name"):
+            self.repo.extract("../config.json", self.root / "out")
+
+    def test_find_snapshot(self):
+        with self.assertRaisesRegex(RepoError, "no snapshots"):
+            self.repo.find_snapshot("latest")
+        for number, name in enumerate(("aa1", "ab2")):
+            self.repo.save_snapshot({"id": name, "created": str(number), "files": []})
+        self.assertEqual(self.repo.find_snapshot("latest")["id"], "ab2")
+        self.assertEqual(self.repo.find_snapshot("aa")["id"], "aa1")
+        with self.assertRaisesRegex(RepoError, "several"):
+            self.repo.find_snapshot("a")
+        with self.assertRaisesRegex(RepoError, "no snapshot"):
+            self.repo.find_snapshot("zz")

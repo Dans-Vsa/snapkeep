@@ -1,0 +1,158 @@
+"""On-disk repository: compressed objects named by SHA-256, plus JSON snapshots."""
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+import zlib
+from contextlib import contextmanager
+from pathlib import Path
+
+FORMAT = 1
+CHUNK = 1024 * 1024
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+class RepoError(Exception):
+    """A problem the user can act on; shown without a traceback."""
+
+
+class Repo:
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+        self.objects = self.path / "objects"
+        self.snapshots = self.path / "snapshots"
+        self.tmp = self.path / "tmp"
+
+    @classmethod
+    def init(cls, path):
+        repo = cls(path)
+        if repo.path.exists() and (not repo.path.is_dir() or any(repo.path.iterdir())):
+            raise RepoError(f"{repo.path} already exists and is not an empty folder")
+        for folder in (repo.objects, repo.snapshots, repo.tmp):
+            folder.mkdir(parents=True)
+        repo._write_json(repo.path / "config.json", {"format": FORMAT})
+        return repo
+
+    @classmethod
+    def open(cls, path):
+        repo = cls(path)
+        try:
+            config = json.loads((repo.path / "config.json").read_text("utf-8"))
+            found = config["format"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise RepoError(f"{repo.path} is not a snapkeep repository") from None
+        if found != FORMAT:
+            raise RepoError(f"repository format {found} is not supported (expected {FORMAT})")
+        return repo
+
+    def add_file(self, source):
+        """Store a file's content. Returns (digest, size, bytes added to the repository)."""
+        sha, size, packer = hashlib.sha256(), 0, zlib.compressobj()
+        with open(source, "rb") as src, self._temp_file() as (out, temp):
+            while chunk := self._read(src):
+                sha.update(chunk)
+                size += len(chunk)
+                out.write(packer.compress(chunk))
+            out.write(packer.flush())
+            digest = sha.hexdigest()
+            final = self._object_path(digest)
+            if final.exists():
+                return digest, size, 0
+            final.parent.mkdir(exist_ok=True)
+            stored = out.tell()
+            self._commit(out, temp, final)
+        return digest, size, stored
+
+    def extract(self, digest, target):
+        """Write an object to target, which must not exist. A damaged object leaves no file."""
+        try:
+            packed = open(self._object_path(digest), "rb")
+        except FileNotFoundError:
+            raise RepoError(f"object {digest[:12]} is missing") from None
+        with packed, open(target, "xb") as out:
+            try:
+                sha, unpacker = hashlib.sha256(), zlib.decompressobj()
+                while chunk := packed.read(CHUNK):
+                    # Bounded output, so a highly compressible file cannot fill the memory.
+                    while chunk:
+                        data = unpacker.decompress(chunk, CHUNK)
+                        sha.update(data)
+                        out.write(data)
+                        chunk = unpacker.unconsumed_tail
+                data = unpacker.flush()
+                sha.update(data)
+                out.write(data)
+                if sha.hexdigest() != digest:
+                    raise RepoError(f"object {digest[:12]} is damaged")
+            except BaseException as error:
+                out.close()
+                os.unlink(target)
+                if isinstance(error, zlib.error):
+                    raise RepoError(f"object {digest[:12]} is damaged") from None
+                raise
+
+    def save_snapshot(self, snapshot):
+        self._write_json(self.snapshots / f"{snapshot['id']}.json", snapshot)
+
+    def list_snapshots(self):
+        """All snapshots, oldest first."""
+        found = []
+        for file in self.snapshots.glob("*.json"):
+            try:
+                snapshot = json.loads(file.read_text("utf-8"))
+                snapshot["id"], snapshot["created"], snapshot["files"]
+            except (ValueError, KeyError, TypeError):
+                raise RepoError(f"snapshot file {file} is damaged") from None
+            found.append(snapshot)
+        return sorted(found, key=lambda s: s["created"])
+
+    def find_snapshot(self, ref):
+        """Look a snapshot up by 'latest', full id, or unique id prefix."""
+        snapshots = self.list_snapshots()
+        if ref == "latest":
+            if not snapshots:
+                raise RepoError("the repository has no snapshots")
+            return snapshots[-1]
+        matches = [s for s in snapshots if s["id"].startswith(ref)]
+        if len(matches) != 1:
+            problem = "matches several snapshots" if matches else "matches no snapshot"
+            raise RepoError(f"'{ref}' {problem}")
+        return matches[0]
+
+    @staticmethod
+    def _read(src):
+        try:
+            return src.read(CHUNK)
+        except OSError as error:
+            # Failed reads carry no file name; add it so callers can tell source from repository.
+            raise OSError(error.errno, error.strerror, src.name) from error
+
+    def _object_path(self, digest):
+        # Digests also come from snapshot files, so they must not be able to form a path.
+        if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
+            raise RepoError("snapshot contains an invalid object name")
+        return self.objects / digest[:2] / digest[2:]
+
+    def _write_json(self, final, data):
+        with self._temp_file() as (out, temp):
+            out.write(json.dumps(data, indent=1).encode())
+            self._commit(out, temp, final)
+
+    @contextmanager
+    def _temp_file(self):
+        fd, temp = tempfile.mkstemp(dir=self.tmp)
+        try:
+            with open(fd, "wb") as out:
+                yield out, temp
+        finally:
+            Path(temp).unlink(missing_ok=True)
+
+    @staticmethod
+    def _commit(out, temp, final):
+        """Flush to disk, then rename: a crash never leaves a half-written file at final."""
+        out.flush()
+        os.fsync(out.fileno())
+        out.close()
+        os.replace(temp, final)
