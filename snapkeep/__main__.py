@@ -1,0 +1,91 @@
+"""Command line interface."""
+
+import argparse
+import sys
+from datetime import datetime
+
+from . import __version__
+from .repo import Repo, RepoError
+from .snapshot import backup, restore
+
+
+def human(size):
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024:
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def cmd_init(args):
+    print(f"Created repository {Repo.init(args.repo).path}")
+
+
+def cmd_backup(args):
+    snapshot, added, problems = backup(Repo.open(args.repo), args.source)
+    total = sum(f["size"] for f in snapshot["files"])
+    print(f"Snapshot {snapshot['id']}: {len(snapshot['files'])} files, "
+          f"{human(total)}, {human(added)} added")
+    return report(problems)
+
+
+def cmd_list(args):
+    snapshots = Repo.open(args.repo).list_snapshots()
+    if not snapshots:
+        print("No snapshots yet")
+    for s in snapshots:
+        when = datetime.fromisoformat(s["created"]).astimezone()
+        size = human(sum(f["size"] for f in s["files"]))
+        print(f"{s['id']}  {when:%Y-%m-%d %H:%M}  {len(s['files']):>6} files  {size:>9}  {s['source']}")
+
+
+def cmd_restore(args):
+    repo = Repo.open(args.repo)
+    snapshot = repo.find_snapshot(args.snapshot)
+    restored, problems = restore(repo, snapshot, args.target)
+    print(f"Restored {restored} of {len(snapshot['files'])} files from {snapshot['id']}")
+    return report(problems)
+
+
+def report(problems):
+    for problem in problems:
+        print(f"warning: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="snapkeep", description="Deduplicated folder snapshots.")
+    parser.add_argument("--version", action="version", version=f"snapkeep {__version__}")
+    commands = parser.add_subparsers(required=True, metavar="command")
+
+    def command(name, run, help, *arguments):
+        sub = commands.add_parser(name, help=help, description=help)
+        sub.add_argument("repo", help="repository folder")
+        for argument, text in arguments:
+            sub.add_argument(argument, help=text)
+        sub.set_defaults(run=run)
+
+    command("init", cmd_init, "create an empty repository")
+    command("backup", cmd_backup, "take a snapshot of a folder", ("source", "folder to back up"))
+    command("list", cmd_list, "show all snapshots, oldest first")
+    command("restore", cmd_restore, "write a snapshot into a new or empty folder",
+            ("snapshot", "snapshot id, unique id prefix, or 'latest'"),
+            ("target", "folder to restore into"))
+    return parser
+
+
+def main(argv=None):
+    # File names may hold characters the console cannot show; never crash on them.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+    args = build_parser().parse_args(argv)
+    try:
+        return args.run(args) or 0
+    except (RepoError, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
