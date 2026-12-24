@@ -1,0 +1,104 @@
+import os
+from unittest import mock
+
+from snapkeep.repo import Repo, RepoError
+from snapkeep.snapshot import backup, restore
+
+from .helpers import TempCase
+
+
+class SnapshotTest(TempCase):
+    def test_round_trip_keeps_content_times_and_empty_folders(self):
+        self.write("a.txt", b"alpha")
+        nested = self.write("deep/er/ünï.bin", bytes(range(256)))
+        os.utime(nested, ns=(10**18, 10**18))
+        (self.source / "empty").mkdir()
+
+        snapshot, _, problems = backup(self.repo, self.source)
+        self.assertEqual(problems, [])
+        target = self.root / "out"
+        self.assertEqual(restore(self.repo, snapshot, target), (2, []))
+        self.assertEqual((target / "a.txt").read_bytes(), b"alpha")
+        self.assertEqual((target / "deep/er/ünï.bin").read_bytes(), bytes(range(256)))
+        self.assertEqual((target / "deep/er/ünï.bin").stat().st_mtime_ns, 10**18)
+        self.assertTrue((target / "empty").is_dir())
+
+    def test_second_backup_only_adds_changes_and_old_snapshot_survives(self):
+        self.write("a", b"one")
+        self.write("b", b"unchanged")
+        first, _, _ = backup(self.repo, self.source)
+        _, added, _ = backup(self.repo, self.source)
+        self.assertEqual(added, 0)
+        self.write("a", b"two")
+        backup(self.repo, self.source)
+        self.assertEqual(len(self.objects()), 3)
+        restore(self.repo, first, self.root / "old")
+        self.assertEqual((self.root / "old/a").read_bytes(), b"one")
+
+    def test_repository_inside_the_source_is_not_backed_up(self):
+        self.write("a", b"a")
+        inner = Repo.init(self.source / "backups")
+        snapshot, _, _ = backup(inner, self.source)
+        self.assertEqual([f["path"] for f in snapshot["files"]], ["a"])
+        self.assertEqual(snapshot["dirs"], [])
+        with self.assertRaisesRegex(RepoError, "inside the repository"):
+            backup(inner, inner.objects)
+
+    def test_unreadable_file_is_reported_and_the_rest_is_saved(self):
+        bad = self.write("bad", b"x")
+        self.write("good", b"y")
+        real = Repo.add_file
+
+        def add_file(repo, path):
+            if path == bad:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(repo, path)
+
+        with mock.patch.object(Repo, "add_file", add_file):
+            snapshot, _, problems = backup(self.repo, self.source)
+        self.assertEqual([f["path"] for f in snapshot["files"]], ["good"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("Permission denied", problems[0])
+
+    def test_repository_failure_stops_the_backup(self):
+        self.write("a", b"a")
+        with mock.patch.object(Repo, "add_file", side_effect=OSError(28, "No space left")):
+            with self.assertRaises(OSError):
+                backup(self.repo, self.source)
+        self.assertEqual(self.repo.list_snapshots(), [])
+
+    def test_links_are_skipped_with_a_warning(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "secret").write_bytes(b"s")
+        try:
+            (self.source / "link").symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("creating links needs extra rights here")
+        snapshot, _, problems = backup(self.repo, self.source)
+        self.assertEqual((snapshot["files"], snapshot["dirs"]), ([], []))
+        self.assertIn("skipped", problems[0])
+
+    def test_restore_refuses_a_folder_with_files(self):
+        self.write("a", b"new")
+        snapshot, _, _ = backup(self.repo, self.source)
+        with self.assertRaisesRegex(RepoError, "not an empty folder"):
+            restore(self.repo, snapshot, self.source)
+
+    def test_restore_refuses_paths_outside_the_target(self):
+        self.write("a", b"a")
+        snapshot, _, _ = backup(self.repo, self.source)
+        for number, name in enumerate(("../evil", str(self.root / "evil"), ".")):
+            snapshot["files"][0]["path"] = name
+            with self.subTest(name=name), self.assertRaisesRegex(RepoError, "unsafe path"):
+                restore(self.repo, snapshot, self.root / f"out{number}")
+        self.assertFalse((self.root / "evil").exists())
+
+    def test_restore_continues_past_a_damaged_object(self):
+        self.write("a", b"a")
+        self.write("b", b"b")
+        snapshot, _, _ = backup(self.repo, self.source)
+        self.repo._object_path(snapshot["files"][0]["sha256"]).write_bytes(b"junk")
+        restored, problems = restore(self.repo, snapshot, self.root / "out")
+        self.assertEqual((restored, len(problems)), (1, 1))
+        self.assertEqual((self.root / "out/b").read_bytes(), b"b")
