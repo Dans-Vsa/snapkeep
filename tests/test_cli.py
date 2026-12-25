@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 
 from snapkeep.__main__ import human, main
 
@@ -24,6 +25,21 @@ class CliTest(TempCase):
         self.assertIn(str(self.source), self.run_cli("list", repo)[1])
         self.assertEqual(self.run_cli("restore", repo, "latest", target)[0], 0)
         self.assertEqual((target / "notes.txt").read_bytes(), b"hello")
+
+    def test_backup_options(self):
+        for name in ("a", "b.log", "c.tmp"):
+            os.utime(self.write(name, b"1234"), ns=(10**18, 10**18))
+        repo = self.repo.path
+        out = self.run_cli("backup", repo, self.source, "-x", "*.log", "--exclude", "*.tmp")[1]
+        self.assertIn("1 files", out)
+        # Same size and time as before: only --full notices the new content.
+        os.utime(self.write("a", b"abcd"), ns=(10**18, 10**18))
+        self.assertIn(" 0 B added", self.run_cli("backup", repo, self.source, "-x", "*.*")[1])
+        self.assertNotIn(" 0 B added",
+                         self.run_cli("backup", repo, self.source, "-x", "*.*", "--full")[1])
+        code, _, err = self.run_cli("backup", repo, self.source, "-x", "")
+        self.assertEqual(code, 2)
+        self.assertIn("exclude pattern", err)
 
     def test_errors_exit_2_without_a_traceback(self):
         code, _, err = self.run_cli("list", self.source)

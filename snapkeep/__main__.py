@@ -22,7 +22,8 @@ def cmd_init(args):
 
 
 def cmd_backup(args):
-    snapshot, added, problems = backup(Repo.open(args.repo), args.source)
+    snapshot, added, problems = backup(
+        Repo.open(args.repo), args.source, full=args.full, exclude=args.exclude)
     total = sum(f["size"] for f in snapshot["files"])
     print(f"Snapshot {snapshot['id']}: {len(snapshot['files'])} files, "
           f"{human(total)}, {human(added)} added")
@@ -64,9 +65,16 @@ def build_parser():
         for argument, text in arguments:
             sub.add_argument(argument, help=text)
         sub.set_defaults(run=run)
+        return sub
 
     command("init", cmd_init, "create an empty repository")
-    command("backup", cmd_backup, "take a snapshot of a folder", ("source", "folder to back up"))
+    sub = command("backup", cmd_backup, "take a snapshot of a folder",
+                  ("source", "folder to back up"))
+    sub.add_argument("-x", "--exclude", metavar="PATTERN", action="append", default=[],
+                     help="leave out matching files and folders, such as '*.log' or '/build' "
+                          "(repeatable)")
+    sub.add_argument("--full", action="store_true",
+                     help="read every file, even if its size and time have not changed")
     command("list", cmd_list, "show all snapshots, oldest first")
     command("restore", cmd_restore, "write a snapshot into a new or empty folder",
             ("snapshot", "snapshot id, unique id prefix, or 'latest'"),
