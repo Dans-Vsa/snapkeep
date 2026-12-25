@@ -112,6 +112,14 @@ def _unchanged_candidates(repo, source):
             for f in previous[-1]["files"] if f["mtime_ns"] < started - CLOCK_STEP}
 
 
+def diff(old, new):
+    """Compare file content. Returns sorted paths as (added, removed, changed)."""
+    before, after = ({f["path"]: f["sha256"] for f in s["files"]} for s in (old, new))
+    return (sorted(after.keys() - before.keys()),
+            sorted(before.keys() - after.keys()),
+            sorted(p for p in before.keys() & after.keys() if before[p] != after[p]))
+
+
 def restore(repo, snapshot, target):
     """Write a snapshot into a new or empty folder. Returns (files restored, problems)."""
     target = Path(target).resolve()

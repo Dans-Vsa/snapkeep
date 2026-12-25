@@ -2,7 +2,7 @@ import os
 from unittest import mock
 
 from snapkeep.repo import Repo, RepoError
-from snapkeep.snapshot import backup, restore
+from snapkeep.snapshot import backup, diff, restore
 
 from .helpers import TempCase
 
@@ -112,6 +112,19 @@ class SnapshotTest(TempCase):
         for pattern in ("", ".", "/"):
             with self.subTest(pattern=pattern), self.assertRaisesRegex(RepoError, "names no file"):
                 backup(self.repo, self.source, exclude=[pattern])
+
+    def test_diff_compares_content_only(self):
+        for name in ("same", "edited", "gone"):
+            self.write(name, b"1")
+        old, _, _ = backup(self.repo, self.source)
+        os.utime(self.source / "same", ns=(10**18, 10**18))
+        self.write("edited", b"2")
+        (self.source / "gone").unlink()
+        self.write("sub/new", b"1")
+        new, _, _ = backup(self.repo, self.source)
+        self.assertEqual(diff(old, new), (["sub/new"], ["gone"], ["edited"]))
+        self.assertEqual(diff(new, old), (["gone"], ["sub/new"], ["edited"]))
+        self.assertEqual(diff(new, new), ([], [], []))
 
     def test_repository_inside_the_source_is_not_backed_up(self):
         self.write("a", b"a")
