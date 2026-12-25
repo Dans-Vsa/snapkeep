@@ -87,6 +87,32 @@ class SnapshotTest(TempCase):
         self.assertEqual(len(snapshot["files"]), 1)
         self.assertIn("reading every file", problems[0])
 
+    def test_exclude_patterns(self):
+        for name in ("build/out", "sub/build/out", "sub/a.log", "a.log", "sub/keep", "docs/tmp/x"):
+            self.write(name, b"x")
+
+        def kept(*patterns):
+            snapshot, _, problems = backup(self.repo, self.source, exclude=patterns)
+            self.assertEqual(problems, [])
+            return {f["path"] for f in snapshot["files"]} | set(snapshot["dirs"])
+
+        everything = kept()
+        for patterns, gone in (
+            (["*.log"], {"a.log", "sub/a.log"}),
+            (["/*.log"], {"a.log"}),
+            (["build"], {"build", "build/out", "sub/build", "sub/build/out"}),
+            (["/build/"], {"build", "build/out"}),
+            (["docs/tmp", "keep"], {"docs/tmp", "docs/tmp/x", "sub/keep"}),
+            (["nothing"], set()),
+        ):
+            with self.subTest(patterns=patterns):
+                self.assertEqual(everything - kept(*patterns), gone)
+
+    def test_empty_exclude_patterns_are_refused(self):
+        for pattern in ("", ".", "/"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(RepoError, "names no file"):
+                backup(self.repo, self.source, exclude=[pattern])
+
     def test_repository_inside_the_source_is_not_backed_up(self):
         self.write("a", b"a")
         inner = Repo.init(self.source / "backups")

@@ -4,7 +4,7 @@ import os
 import secrets
 import stat
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from .repo import RepoError
 
@@ -12,12 +12,16 @@ from .repo import RepoError
 CLOCK_STEP = 2 * 10**9
 
 
-def backup(repo, source, full=False):
+def backup(repo, source, full=False, exclude=()):
     """Snapshot a folder. Returns (snapshot, bytes added, problems).
 
     Files whose size and modification time match the previous snapshot of the same folder
-    are not read again, unless full is set.
+    are not read again, unless full is set. Files and folders matching an exclude pattern are
+    left out: "*.log" matches a name anywhere, "/build" only at the top of the source folder.
     """
+    for pattern in exclude:
+        if not PurePath(pattern).name:
+            raise RepoError(f"exclude pattern '{pattern}' names no file or folder")
     source = Path(source).resolve()
     if not source.is_dir():
         raise RepoError(f"{source} is not a folder")
@@ -34,6 +38,11 @@ def backup(repo, source, full=False):
             # An old damaged snapshot must not prevent a new backup.
             problems.append(f"{error}; reading every file")
 
+    def excluded(path):
+        # The leading slash lets "/build" match from the top of the source folder.
+        rooted = PurePath("/", path.relative_to(source))
+        return any(rooted.match(pattern) for pattern in exclude)
+
     def unreadable(error):
         problems.append(f"{error.filename}: {error.strerror}")
 
@@ -42,7 +51,7 @@ def backup(repo, source, full=False):
         keep = []
         for name in sorted(subdirs):
             path = folder / name
-            if path == repo.path:
+            if path == repo.path or excluded(path):
                 continue
             if path.is_symlink() or path.is_junction():
                 problems.append(f"{path}: link skipped")
@@ -53,6 +62,8 @@ def backup(repo, source, full=False):
 
         for name in sorted(names):
             path = folder / name
+            if excluded(path):
+                continue
             try:
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode):
