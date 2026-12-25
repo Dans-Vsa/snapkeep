@@ -13,7 +13,9 @@ written with the Python standard library only.
 - [x] Deduplication across files, folders and snapshots
 - [x] Verified restore: damaged content is reported, never written out as if it were fine
 - [x] Safe writes: an interrupted backup leaves earlier snapshots intact
-- [ ] Skip unchanged files, exclude patterns, compare snapshots
+- [x] Fast repeat backups: files with the same size and time are not read again
+- [x] Exclude files and folders by pattern
+- [x] Compare two snapshots
 - [ ] Check a whole repository, retention rules, free unused space
 - [ ] CI, changelog, v1.0.0
 
@@ -44,6 +46,43 @@ On Linux or macOS use `.venv/bin/` instead of `.\.venv\Scripts\`.
 `restore` accepts `latest`, a snapshot id, or the start of an id. It only writes into a new or
 empty folder, so it cannot overwrite your files.
 
+### Exclude files
+
+```powershell
+.\.venv\Scripts\snapkeep.exe backup D:\vault C:\Users\me\code -x node_modules -x "*.log" -x "/build"
+```
+
+| Pattern | Leaves out |
+|---------|------------|
+| `*.log` | every file or folder whose name ends in `.log` |
+| `docs/tmp` | every `tmp` directly inside a `docs` folder |
+| `/build` | `build` at the top of the backed up folder only |
+
+An excluded folder is left out with everything in it. Patterns are not remembered: pass them on
+every backup. Case matters on Linux and macOS, not on Windows.
+
+### Compare snapshots
+
+```powershell
+.\.venv\Scripts\snapkeep.exe diff D:\vault 20261224 latest
+```
+
+```text
++ notes/new.txt
+- old.txt
+~ report.docx
+1 added, 1 removed, 1 changed
+```
+
+Only file content is compared, so a file with just a new date is not listed.
+
+### Repeat backups
+
+A file is skipped when its size and modification time match the latest snapshot of the same folder
+and its content is still in the repository. Files modified less than two seconds before that
+snapshot are always read again. Use `backup --full` to read everything, for example after a tool
+changed files but kept their dates.
+
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | Everything worked |
@@ -72,7 +111,7 @@ vault/
 ```text
 snapkeep/
   repo.py        objects and snapshot files on disk
-  snapshot.py    backup and restore
+  snapshot.py    backup, diff and restore
   __main__.py    command line
 tests/           unittest suite
 ```
