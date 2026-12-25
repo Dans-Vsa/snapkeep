@@ -35,6 +35,58 @@ class SnapshotTest(TempCase):
         restore(self.repo, first, self.root / "old")
         self.assertEqual((self.root / "old/a").read_bytes(), b"one")
 
+    def backup_counting_reads(self, **options):
+        with mock.patch.object(Repo, "add_file", autospec=True, side_effect=Repo.add_file) as add:
+            snapshot, _, problems = backup(self.repo, self.source, **options)
+        self.reads = [call.args[1].name for call in add.call_args_list]
+        return snapshot, problems
+
+    def test_unchanged_files_are_not_read_again(self):
+        same, edited, touched = (self.write(n, b"1234") for n in ("same", "edited", "touched"))
+        for path in (same, edited, touched):
+            os.utime(path, ns=(10**18, 10**18))
+        first, _ = self.backup_counting_reads()
+        self.assertEqual(len(self.reads), 3)
+
+        edited.write_bytes(b"12345")
+        os.utime(edited, ns=(10**18, 10**18))
+        os.utime(touched, ns=(10**18 + 100, 10**18 + 100))
+        second, _ = self.backup_counting_reads()
+        self.assertEqual(self.reads, ["edited", "touched"])
+        self.assertIn(first["files"][1], second["files"])
+        self.backup_counting_reads(full=True)
+        self.assertEqual(len(self.reads), 3)
+
+    def test_recently_modified_files_are_read_again(self):
+        self.write("a", b"one")
+        self.backup_counting_reads()
+        self.backup_counting_reads()
+        self.assertEqual(self.reads, ["a"])
+
+    def test_missing_object_is_stored_again(self):
+        os.utime(self.write("a", b"one"), ns=(10**18, 10**18))
+        self.backup_counting_reads()
+        self.objects()[0].unlink()
+        self.backup_counting_reads()
+        self.assertEqual((self.reads, len(self.objects())), (["a"], 1))
+
+    def test_other_folders_are_not_used_for_comparison(self):
+        os.utime(self.write("a", b"one"), ns=(10**18, 10**18))
+        other = self.root / "other"
+        other.mkdir()
+        (other / "a").write_bytes(b"two")
+        os.utime(other / "a", ns=(10**18, 10**18))
+        backup(self.repo, other)
+        self.backup_counting_reads()
+        self.assertEqual(self.reads, ["a"])
+
+    def test_damaged_old_snapshot_does_not_block_a_backup(self):
+        self.write("a", b"one")
+        (self.repo.snapshots / "old.json").write_text("junk")
+        snapshot, problems = self.backup_counting_reads()
+        self.assertEqual(len(snapshot["files"]), 1)
+        self.assertIn("reading every file", problems[0])
+
     def test_repository_inside_the_source_is_not_backed_up(self):
         self.write("a", b"a")
         inner = Repo.init(self.source / "backups")

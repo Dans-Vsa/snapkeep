@@ -65,6 +65,9 @@ class Repo:
             self._commit(out, temp, final)
         return digest, size, stored
 
+    def has(self, digest):
+        return self._object_path(digest).exists()
+
     def extract(self, digest, target):
         """Write an object to target, which must not exist. A damaged object leaves no file."""
         try:

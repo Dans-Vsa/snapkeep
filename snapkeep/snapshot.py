@@ -8,9 +8,16 @@ from pathlib import Path
 
 from .repo import RepoError
 
+# Coarsest file time step in common use (FAT), in nanoseconds.
+CLOCK_STEP = 2 * 10**9
 
-def backup(repo, source):
-    """Snapshot a folder. Returns (snapshot, bytes added, problems)."""
+
+def backup(repo, source, full=False):
+    """Snapshot a folder. Returns (snapshot, bytes added, problems).
+
+    Files whose size and modification time match the previous snapshot of the same folder
+    are not read again, unless full is set.
+    """
     source = Path(source).resolve()
     if not source.is_dir():
         raise RepoError(f"{source} is not a folder")
@@ -19,6 +26,13 @@ def backup(repo, source):
 
     created = datetime.now(timezone.utc)
     files, dirs, problems, added = [], [], [], 0
+    known = {}
+    if not full:
+        try:
+            known = _unchanged_candidates(repo, source)
+        except RepoError as error:
+            # An old damaged snapshot must not prevent a new backup.
+            problems.append(f"{error}; reading every file")
 
     def unreadable(error):
         problems.append(f"{error.filename}: {error.strerror}")
@@ -44,7 +58,12 @@ def backup(repo, source):
                 if not stat.S_ISREG(info.st_mode):
                     problems.append(f"{path}: not a regular file, skipped")
                     continue
-                digest, size, stored = repo.add_file(path)
+                name = path.relative_to(source).as_posix()
+                digest = known.get((name, info.st_size, info.st_mtime_ns))
+                if digest and repo.has(digest):
+                    size, stored = info.st_size, 0
+                else:
+                    digest, size, stored = repo.add_file(path)
             except OSError as error:
                 # A full disk or lost drive hits the repository, not one file: stop there.
                 if error.filename is None or Path(error.filename) != path:
@@ -53,7 +72,7 @@ def backup(repo, source):
                 continue
             added += stored
             files.append({
-                "path": path.relative_to(source).as_posix(),
+                "path": name,
                 "size": size,
                 "mtime_ns": info.st_mtime_ns,
                 "mode": stat.S_IMODE(info.st_mode),
@@ -69,6 +88,17 @@ def backup(repo, source):
     }
     repo.save_snapshot(snapshot)
     return snapshot, added, problems
+
+
+def _unchanged_candidates(repo, source):
+    """Map (path, size, mtime) to digest from the latest snapshot of this source."""
+    previous = [s for s in repo.list_snapshots() if s.get("source") == str(source)]
+    if not previous:
+        return {}
+    # A file edited twice within one clock step keeps its time, so recent times prove nothing.
+    started = datetime.fromisoformat(previous[-1]["created"]).timestamp() * 10**9
+    return {(f["path"], f["size"], f["mtime_ns"]): f["sha256"]
+            for f in previous[-1]["files"] if f["mtime_ns"] < started - CLOCK_STEP}
 
 
 def restore(repo, snapshot, target):
