@@ -6,7 +6,7 @@ from datetime import datetime
 
 from . import __version__
 from .repo import Repo, RepoError
-from .snapshot import backup, restore
+from .snapshot import backup, diff, restore
 
 
 def human(size):
@@ -38,6 +38,15 @@ def cmd_list(args):
         when = datetime.fromisoformat(s["created"]).astimezone()
         size = human(sum(f["size"] for f in s["files"]))
         print(f"{s['id']}  {when:%Y-%m-%d %H:%M}  {len(s['files']):>6} files  {size:>9}  {s['source']}")
+
+
+def cmd_diff(args):
+    repo = Repo.open(args.repo)
+    added, removed, changed = diff(repo.find_snapshot(args.old), repo.find_snapshot(args.new))
+    for mark, paths in (("+", added), ("-", removed), ("~", changed)):
+        for path in paths:
+            print(f"{mark} {path}")
+    print(f"{len(added)} added, {len(removed)} removed, {len(changed)} changed")
 
 
 def cmd_restore(args):
@@ -76,6 +85,9 @@ def build_parser():
     sub.add_argument("--full", action="store_true",
                      help="read every file, even if its size and time have not changed")
     command("list", cmd_list, "show all snapshots, oldest first")
+    command("diff", cmd_diff, "show which files differ between two snapshots",
+            ("old", "snapshot id, unique id prefix, or 'latest'"),
+            ("new", "snapshot to compare it with"))
     command("restore", cmd_restore, "write a snapshot into a new or empty folder",
             ("snapshot", "snapshot id, unique id prefix, or 'latest'"),
             ("target", "folder to restore into"))

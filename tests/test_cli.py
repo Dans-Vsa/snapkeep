@@ -3,6 +3,7 @@ import io
 import os
 
 from snapkeep.__main__ import human, main
+from snapkeep.snapshot import backup
 
 from .helpers import TempCase
 
@@ -40,6 +41,20 @@ class CliTest(TempCase):
         code, _, err = self.run_cli("backup", repo, self.source, "-x", "")
         self.assertEqual(code, 2)
         self.assertIn("exclude pattern", err)
+
+    def test_diff(self):
+        self.write("a", b"1")
+        self.write("b", b"1")
+        old, _, _ = backup(self.repo, self.source)
+        self.write("a", b"2")
+        self.write("c", b"1")
+        (self.source / "b").unlink()
+        backup(self.repo, self.source)
+        code, out, _ = self.run_cli("diff", self.repo.path, old["id"], "latest")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(),
+                         ["+ c", "- b", "~ a", "1 added, 1 removed, 1 changed"])
+        self.assertEqual(self.run_cli("diff", self.repo.path, "nope", "latest")[0], 2)
 
     def test_errors_exit_2_without_a_traceback(self):
         code, _, err = self.run_cli("list", self.source)
