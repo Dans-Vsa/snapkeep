@@ -3,7 +3,12 @@
 Callers hold repo.lock() around anything here that deletes.
 """
 
+from datetime import datetime
+
 from .repo import DamagedError, RepoError
+
+# Snapshots sharing a formatted date belong to the same period.
+PERIODS = {"daily": "%Y-%m-%d", "weekly": "%G-W%V", "monthly": "%Y-%m"}
 
 
 def check(repo, repair=False):
@@ -32,3 +37,30 @@ def check(repo, repair=False):
             more = f" and {len(affected) - 1} more" if len(affected) > 1 else ""
             problems.append(f"{problem} ({affected[0]}{more})")
     return len(snapshots), len(digests), problems
+
+
+def forget(repo, keep, dry_run=False):
+    """Delete snapshots no rule keeps. Returns (kept, removed), oldest first.
+
+    keep maps "last", "daily", "weekly" or "monthly" to a count. "daily": 7 keeps the newest
+    snapshot of each of the last 7 days that have one. Rules apply to each source folder
+    separately, and a snapshot stays if any rule keeps it.
+    """
+    if not keep or min(keep.values()) < 1:
+        raise RepoError("give at least one keep rule, each with a count of 1 or more")
+    snapshots = repo.list_snapshots()
+    newest = {}
+    for snapshot in reversed(snapshots):
+        when = datetime.fromisoformat(snapshot["created"]).astimezone()
+        for rule in keep:
+            period = snapshot["id"] if rule == "last" else when.strftime(PERIODS[rule])
+            newest.setdefault((snapshot["source"], rule), {}).setdefault(period, snapshot["id"])
+    keep_ids = {id for (_, rule), periods in newest.items()
+                for id in list(periods.values())[:keep[rule]]}
+
+    kept = [s for s in snapshots if s["id"] in keep_ids]
+    removed = [s for s in snapshots if s["id"] not in keep_ids]
+    if not dry_run:
+        for snapshot in removed:
+            repo.remove_snapshot(snapshot["id"])
+    return kept, removed

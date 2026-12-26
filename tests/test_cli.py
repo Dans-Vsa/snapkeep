@@ -93,6 +93,20 @@ class CliTest(TempCase):
         self.assertIn("damaged, removed (a in ", err)
         self.assertEqual(self.objects(), [])
 
+    def test_forget(self):
+        self.write("a", b"a")
+        repo = self.repo.path
+        for _ in range(3):
+            self.run_cli("backup", repo, self.source)
+        self.assertEqual(self.run_cli("forget", repo)[0], 2)
+        code, out, _ = self.run_cli("forget", repo, "--keep-last", "1", "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("Would remove 2 snapshots, 1 kept", out)
+        self.assertEqual(len(self.repo.list_snapshots()), 3)
+        out = self.run_cli("forget", repo, "--keep-last", "1", "--keep-daily", "7")[1]
+        self.assertIn("Removed 2 snapshots, 1 kept", out)
+        self.assertEqual(len(self.repo.list_snapshots()), 1)
+
     def test_human_sizes(self):
         self.assertEqual([human(n) for n in (0, 1023, 1536, 5 * 1024**4)],
                          ["0 B", "1023 B", "1.5 KB", "5.0 TB"])

@@ -6,9 +6,16 @@ from contextlib import nullcontext
 from datetime import datetime
 
 from . import __version__
-from .maintenance import check
+from .maintenance import check, forget
 from .repo import Repo, RepoError
 from .snapshot import backup, diff, restore
+
+RULES = {
+    "last": "the N newest snapshots",
+    "daily": "the newest snapshot of each of the last N days that have one",
+    "weekly": "the newest snapshot of each of the last N weeks that have one",
+    "monthly": "the newest snapshot of each of the last N months that have one",
+}
 
 
 def human(size):
@@ -39,9 +46,13 @@ def cmd_list(args):
     if not snapshots:
         print("No snapshots yet")
     for s in snapshots:
-        when = datetime.fromisoformat(s["created"]).astimezone()
-        size = human(sum(f["size"] for f in s["files"]))
-        print(f"{s['id']}  {when:%Y-%m-%d %H:%M}  {len(s['files']):>6} files  {size:>9}  {s['source']}")
+        print(describe(s))
+
+
+def describe(s):
+    when = datetime.fromisoformat(s["created"]).astimezone()
+    size = human(sum(f["size"] for f in s["files"]))
+    return f"{s['id']}  {when:%Y-%m-%d %H:%M}  {len(s['files']):>6} files  {size:>9}  {s['source']}"
 
 
 def cmd_diff(args):
@@ -67,6 +78,19 @@ def cmd_check(args):
         snapshots, objects, problems = check(repo, repair=args.repair)
     print(f"Checked {snapshots} snapshots and {objects} objects: {len(problems)} problems")
     return report(problems)
+
+
+def cmd_forget(args):
+    rules = {rule: getattr(args, rule) for rule in RULES if getattr(args, rule) is not None}
+    repo = Repo.open(args.repo)
+    with repo.lock():
+        kept, removed = forget(repo, rules, dry_run=args.dry_run)
+    for s in removed:
+        print(f"- {describe(s)}")
+    print(f"{'Would remove' if args.dry_run else 'Removed'} {len(removed)} snapshots, "
+          f"{len(kept)} kept")
+    if removed and not args.dry_run:
+        print("Run prune to free their space")
 
 
 def report(problems):
@@ -106,6 +130,11 @@ def build_parser():
     sub = command("check", cmd_check, "read the whole repository back and report damage")
     sub.add_argument("--repair", action="store_true",
                      help="delete damaged objects so that the next backup stores them again")
+    sub = command("forget", cmd_forget, "delete old snapshots, keeping those the rules select")
+    for rule, text in RULES.items():
+        sub.add_argument(f"--keep-{rule}", dest=rule, metavar="N", type=int, help=f"keep {text}")
+    sub.add_argument("--dry-run", action="store_true",
+                     help="show what would be removed without removing it")
     return parser
 
 

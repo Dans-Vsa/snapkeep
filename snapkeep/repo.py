@@ -126,6 +126,9 @@ class Repo:
     def save_snapshot(self, snapshot):
         self._write_json(self.snapshots / f"{snapshot['id']}.json", snapshot)
 
+    def remove_snapshot(self, id):
+        (self.snapshots / f"{id}.json").unlink()
+
     def list_snapshots(self):
         """All snapshots, oldest first. Raises RepoError if any of them is damaged."""
         snapshots, problems = self.read_snapshots()
