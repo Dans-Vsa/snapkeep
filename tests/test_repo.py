@@ -80,6 +80,26 @@ class RepoTest(TempCase):
         with self.assertRaisesRegex(RepoError, "invalid object name"):
             self.repo.extract("../config.json", self.root / "out")
 
+    def test_damaged_snapshots_are_reported(self):
+        good = {"id": "good", "created": "1", "files": []}
+        self.repo.save_snapshot(good)
+        damaged = self.repo.snapshots / "bad.json"
+        for bad in ("{", "[]", json.dumps(good),
+                    json.dumps({"id": "bad", "created": "1", "files": [{"sha256": "../x"}]}),
+                    json.dumps({"id": "bad", "created": "1", "files": [{"path": "a"}]})):
+            with self.subTest(bad=bad):
+                damaged.write_text(bad)
+                snapshots, problems = self.repo.read_snapshots()
+                self.assertEqual(snapshots, [good])
+                self.assertEqual(len(problems), 1)
+                with self.assertRaisesRegex(RepoError, "bad.json is damaged"):
+                    self.repo.list_snapshots()
+
+    def test_missing_snapshot_folder_is_not_an_empty_repository(self):
+        self.repo.snapshots.rmdir()
+        with self.assertRaises(FileNotFoundError):
+            self.repo.list_snapshots()
+
     def test_find_snapshot(self):
         with self.assertRaisesRegex(RepoError, "no snapshots"):
             self.repo.find_snapshot("latest")

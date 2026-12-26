@@ -104,16 +104,31 @@ class Repo:
         self._write_json(self.snapshots / f"{snapshot['id']}.json", snapshot)
 
     def list_snapshots(self):
-        """All snapshots, oldest first."""
-        found = []
-        for file in self.snapshots.glob("*.json"):
+        """All snapshots, oldest first. Raises RepoError if any of them is damaged."""
+        snapshots, problems = self.read_snapshots()
+        if problems:
+            raise RepoError(problems[0])
+        return snapshots
+
+    def read_snapshots(self):
+        """Returns (readable snapshots, oldest first, and problems with the others)."""
+        found, problems = [], []
+        # Not glob(): it hides a missing or unreadable folder, and prune would then see
+        # every object as unused.
+        for file in sorted(self.snapshots.iterdir()):
+            if file.suffix != ".json":
+                continue
             try:
                 snapshot = json.loads(file.read_text("utf-8"))
-                snapshot["id"], snapshot["created"], snapshot["files"]
+                valid = (snapshot["id"] == file.stem and isinstance(snapshot["created"], str)
+                         and all(DIGEST.fullmatch(f["sha256"]) for f in snapshot["files"]))
             except (ValueError, KeyError, TypeError):
-                raise RepoError(f"snapshot file {file} is damaged") from None
-            found.append(snapshot)
-        return sorted(found, key=lambda s: s["created"])
+                valid = False
+            if valid:
+                found.append(snapshot)
+            else:
+                problems.append(f"snapshot file {file} is damaged")
+        return sorted(found, key=lambda s: s["created"]), problems
 
     def find_snapshot(self, ref):
         """Look a snapshot up by 'latest', full id, or unique id prefix."""
