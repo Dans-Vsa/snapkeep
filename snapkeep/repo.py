@@ -18,6 +18,10 @@ class RepoError(Exception):
     """A problem the user can act on; shown without a traceback."""
 
 
+class DamagedError(RepoError):
+    """A stored object whose content no longer matches its hash."""
+
+
 class Repo:
     def __init__(self, path):
         self.path = Path(path).resolve()
@@ -70,31 +74,31 @@ class Repo:
 
     def extract(self, digest, target):
         """Write an object to target, which must not exist. A damaged object leaves no file."""
-        try:
-            packed = open(self._object_path(digest), "rb")
-        except FileNotFoundError:
-            raise RepoError(f"object {digest[:12]} is missing") from None
-        with packed, open(target, "xb") as out:
+        with open(target, "xb") as out:
             try:
-                sha, unpacker = hashlib.sha256(), zlib.decompressobj()
-                while chunk := packed.read(CHUNK):
-                    # Bounded output, so a highly compressible file cannot fill the memory.
-                    while chunk:
-                        data = unpacker.decompress(chunk, CHUNK)
-                        sha.update(data)
-                        out.write(data)
-                        chunk = unpacker.unconsumed_tail
-                data = unpacker.flush()
-                sha.update(data)
-                out.write(data)
-                if sha.hexdigest() != digest:
-                    raise RepoError(f"object {digest[:12]} is damaged")
-            except BaseException as error:
+                for data in self._unpack(digest):
+                    out.write(data)
+            except BaseException:
                 out.close()
                 os.unlink(target)
-                if isinstance(error, zlib.error):
-                    raise RepoError(f"object {digest[:12]} is damaged") from None
                 raise
+
+    def verify(self, digest):
+        """Read an object back; raises RepoError if it is missing or damaged."""
+        for _ in self._unpack(digest):
+            pass
+
+    def list_objects(self):
+        """Digests of all stored objects."""
+        return [path.parent.name + path.name for path in self.objects.glob("*/*")
+                if DIGEST.fullmatch(path.parent.name + path.name)]
+
+    def remove_object(self, digest):
+        """Delete an object. Returns the bytes freed."""
+        path = self._object_path(digest)
+        size = path.stat().st_size
+        path.unlink()
+        return size
 
     def save_snapshot(self, snapshot):
         self._write_json(self.snapshots / f"{snapshot['id']}.json", snapshot)
@@ -123,6 +127,30 @@ class Repo:
             problem = "matches several snapshots" if matches else "matches no snapshot"
             raise RepoError(f"'{ref}' {problem}")
         return matches[0]
+
+    def _unpack(self, digest):
+        """Yield an object's content in chunks; raises at the end if the hash does not match."""
+        try:
+            packed = open(self._object_path(digest), "rb")
+        except FileNotFoundError:
+            raise RepoError(f"object {digest[:12]} is missing") from None
+        sha, unpacker = hashlib.sha256(), zlib.decompressobj()
+        with packed:
+            try:
+                while chunk := packed.read(CHUNK):
+                    # Bounded output, so a highly compressible file cannot fill the memory.
+                    while chunk:
+                        data = unpacker.decompress(chunk, CHUNK)
+                        sha.update(data)
+                        yield data
+                        chunk = unpacker.unconsumed_tail
+                data = unpacker.flush()
+            except zlib.error:
+                raise DamagedError(f"object {digest[:12]} is damaged") from None
+        sha.update(data)
+        yield data
+        if sha.hexdigest() != digest:
+            raise DamagedError(f"object {digest[:12]} is damaged")
 
     @staticmethod
     def _read(src):

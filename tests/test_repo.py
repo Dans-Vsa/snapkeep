@@ -2,7 +2,7 @@ import hashlib
 import json
 from unittest import mock
 
-from snapkeep.repo import CHUNK, Repo, RepoError
+from snapkeep.repo import CHUNK, DamagedError, Repo, RepoError
 
 from .helpers import TempCase
 
@@ -53,6 +53,20 @@ class RepoTest(TempCase):
         self.repo._object_path(digest).unlink()
         with self.assertRaisesRegex(RepoError, "missing"):
             self.repo.extract(digest, out)
+
+    def test_verify_list_and_remove_objects(self):
+        digest = self.repo.add_file(self.write("a", b"important data"))[0]
+        self.repo.verify(digest)
+        path = self.objects()[0]
+        (path.parent / "desktop.ini").write_bytes(b"not an object")
+        self.assertEqual(self.repo.list_objects(), [digest])
+        path.write_bytes(b"garbage")
+        with self.assertRaises(DamagedError):
+            self.repo.verify(digest)
+        self.assertEqual(self.repo.remove_object(digest), len(b"garbage"))
+        self.assertEqual(self.repo.list_objects(), [])
+        with self.assertRaisesRegex(RepoError, "missing"):
+            self.repo.verify(digest)
 
     def test_failed_read_names_the_source_file(self):
         source = mock.Mock()
