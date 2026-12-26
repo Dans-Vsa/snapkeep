@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from datetime import datetime
 
 from . import __version__
-from .maintenance import check, forget
+from .maintenance import check, forget, prune
 from .repo import Repo, RepoError
 from .snapshot import backup, diff, restore
 
@@ -93,6 +93,13 @@ def cmd_forget(args):
         print("Run prune to free their space")
 
 
+def cmd_prune(args):
+    repo = Repo.open(args.repo)
+    with repo.lock():
+        count, freed = prune(repo)
+    print(f"Deleted {count} unused files, {human(freed)} freed")
+
+
 def report(problems):
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
@@ -135,6 +142,7 @@ def build_parser():
         sub.add_argument(f"--keep-{rule}", dest=rule, metavar="N", type=int, help=f"keep {text}")
     sub.add_argument("--dry-run", action="store_true",
                      help="show what would be removed without removing it")
+    command("prune", cmd_prune, "free the space of content no snapshot uses")
     return parser
 
 

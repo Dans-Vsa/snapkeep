@@ -64,3 +64,23 @@ def forget(repo, keep, dry_run=False):
         for snapshot in removed:
             repo.remove_snapshot(snapshot["id"])
     return kept, removed
+
+
+def prune(repo):
+    """Delete objects no snapshot uses and leftovers of interrupted writes.
+
+    Returns (files deleted, bytes freed). Refuses to run if a snapshot cannot be read,
+    because the objects it needs would look unused.
+    """
+    used = {f["sha256"] for s in repo.list_snapshots() for f in s["files"]}
+    count = freed = 0
+    for digest in repo.list_objects():
+        if digest not in used:
+            freed += repo.remove_object(digest)
+            count += 1
+    # The lock is held, so no temporary file belongs to a running command.
+    for path in list(repo.tmp.iterdir()):
+        freed += path.stat().st_size
+        path.unlink()
+        count += 1
+    return count, freed

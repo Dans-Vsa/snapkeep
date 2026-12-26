@@ -107,6 +107,16 @@ class CliTest(TempCase):
         self.assertIn("Removed 2 snapshots, 1 kept", out)
         self.assertEqual(len(self.repo.list_snapshots()), 1)
 
+    def test_prune(self):
+        self.repo.add_file(self.write("a", b"unused"))
+        with self.repo.lock():
+            self.assertEqual(self.run_cli("prune", self.repo.path)[0], 2)
+        self.assertEqual(len(self.objects()), 1)
+        code, out, _ = self.run_cli("prune", self.repo.path)
+        self.assertEqual(code, 0)
+        self.assertIn("Deleted 1 unused files", out)
+        self.assertEqual(self.objects(), [])
+
     def test_human_sizes(self):
         self.assertEqual([human(n) for n in (0, 1023, 1536, 5 * 1024**4)],
                          ["0 B", "1023 B", "1.5 KB", "5.0 TB"])

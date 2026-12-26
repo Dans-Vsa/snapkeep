@@ -1,7 +1,7 @@
 from datetime import datetime
 from unittest import mock
 
-from snapkeep.maintenance import check, forget
+from snapkeep.maintenance import check, forget, prune
 from snapkeep.repo import Repo, RepoError
 from snapkeep.snapshot import backup, restore
 
@@ -104,3 +104,30 @@ class ForgetTest(TempCase):
             with self.subTest(keep=keep), self.assertRaisesRegex(RepoError, "keep rule"):
                 forget(self.repo, keep)
         self.assertEqual(len(self.repo.list_snapshots()), 2)
+
+
+class PruneTest(TempCase):
+    def test_deletes_only_what_no_snapshot_uses(self):
+        self.write("same", b"shared")
+        self.write("a", b"old")
+        backup(self.repo, self.source)
+        self.write("a", b"new")
+        latest, _, _ = backup(self.repo, self.source)
+        self.assertEqual(prune(self.repo), (0, 0))
+
+        forget(self.repo, {"last": 1})
+        (self.repo.tmp / "leftover").write_bytes(b"12345")
+        count, freed = prune(self.repo)
+        self.assertEqual(count, 2)
+        self.assertGreater(freed, 5)
+        self.assertEqual(list(self.repo.tmp.iterdir()), [])
+        self.assertEqual(check(self.repo), (1, 2, []))
+        self.assertEqual(restore(self.repo, latest, self.root / "out"), (2, []))
+
+    def test_refuses_when_a_snapshot_is_unreadable(self):
+        self.write("a", b"1")
+        snapshot, _, _ = backup(self.repo, self.source)
+        (self.repo.snapshots / f"{snapshot['id']}.json").write_text("{")
+        with self.assertRaisesRegex(RepoError, "damaged"):
+            prune(self.repo)
+        self.assertEqual(len(self.objects()), 1)
