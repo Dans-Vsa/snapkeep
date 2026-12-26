@@ -16,7 +16,9 @@ written with the Python standard library only.
 - [x] Fast repeat backups: files with the same size and time are not read again
 - [x] Exclude files and folders by pattern
 - [x] Compare two snapshots
-- [ ] Check a whole repository, retention rules, free unused space
+- [x] Check a whole repository and repair damaged content
+- [x] Retention rules for old snapshots, and freeing the space they used
+- [x] Locking, so two commands cannot change a repository at the same time
 - [ ] CI, changelog, v1.0.0
 
 ## Tech stack
@@ -83,10 +85,45 @@ and its content is still in the repository. Files modified less than two seconds
 snapshot are always read again. Use `backup --full` to read everything, for example after a tool
 changed files but kept their dates.
 
+### Remove old snapshots
+
+```powershell
+.\.venv\Scripts\snapkeep.exe forget D:\vault --keep-last 3 --keep-daily 7 --keep-monthly 12 --dry-run
+.\.venv\Scripts\snapkeep.exe forget D:\vault --keep-last 3 --keep-daily 7 --keep-monthly 12
+.\.venv\Scripts\snapkeep.exe prune D:\vault
+```
+
+| Rule | Keeps |
+|------|-------|
+| `--keep-last N` | the N newest snapshots |
+| `--keep-daily N` | the newest snapshot of each of the last N days that have one |
+| `--keep-weekly N` | the same for weeks, starting on Monday |
+| `--keep-monthly N` | the same for months |
+
+A snapshot stays if any rule keeps it. Each backed up folder is counted separately, so frequent
+backups of one folder never push out those of another. `forget` only deletes snapshot files;
+`prune` then deletes the content no remaining snapshot uses. Neither can be undone.
+
+### Check the repository
+
+```powershell
+.\.venv\Scripts\snapkeep.exe check D:\vault
+```
+
+`check` reads all stored content back and names the files that are damaged or missing. A normal
+backup does not notice damage in content it already has. If `check` finds any, run it with
+`--repair` to delete the damaged content, then back up again: files that still exist unchanged in
+the source folder are stored again, which also heals older snapshots.
+
+If a snapshot file itself is damaged, `list`, `restore`, `forget` and `prune` stop and name it.
+Delete that file to continue without that snapshot.
+
+### Exit codes
+
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | Everything worked |
-| 1 | Finished, but some files were skipped or damaged (listed as warnings) |
+| 1 | Finished, but some files were skipped, damaged or missing (listed as warnings) |
 | 2 | Nothing useful was done (the error says why) |
 
 ## Limits
@@ -104,6 +141,7 @@ vault/
   objects/ab/cdef...     zlib-compressed file content, named by SHA-256
   snapshots/<id>.json    file list with sizes, times and hashes
   tmp/                   files being written
+  lock                   empty file, locked while a command changes the repository
 ```
 
 ## Project structure
@@ -112,6 +150,7 @@ vault/
 snapkeep/
   repo.py        objects and snapshot files on disk
   snapshot.py    backup, diff and restore
+  maintenance.py check, forget and prune
   __main__.py    command line
 tests/           unittest suite
 ```
