@@ -9,6 +9,12 @@ import zlib
 from contextlib import contextmanager
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+    import msvcrt
+
 FORMAT = 1
 CHUNK = 1024 * 1024
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -50,6 +56,23 @@ class Repo:
         if found != FORMAT:
             raise RepoError(f"repository format {found} is not supported (expected {FORMAT})")
         return repo
+
+    @contextmanager
+    def lock(self):
+        """Hold the repository for one writer. The system releases the lock if we crash."""
+        with open(self.path / "lock", "ab") as file:
+            try:
+                if fcntl:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            except (BlockingIOError, PermissionError):
+                raise RepoError(f"{self.path} is in use by another snapkeep command") from None
+            try:
+                yield
+            finally:
+                if not fcntl:
+                    msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
 
     def add_file(self, source):
         """Store a file's content. Returns (digest, size, bytes added to the repository)."""

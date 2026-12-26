@@ -21,6 +21,13 @@ class RepoTest(TempCase):
         with self.assertRaisesRegex(RepoError, "format 99"):
             Repo.open(self.repo.path)
 
+    def test_lock_allows_one_holder(self):
+        for _ in range(2):  # the second round proves that leaving the block releases it
+            with self.repo.lock():
+                with self.assertRaisesRegex(RepoError, "in use"):
+                    with Repo.open(self.repo.path).lock():
+                        self.fail("locked twice")
+
     def test_object_round_trip(self):
         for data in (b"", b"hello", b"\0" * (3 * CHUNK + 7)):
             with self.subTest(size=len(data)):

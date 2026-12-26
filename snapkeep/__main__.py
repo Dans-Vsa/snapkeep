@@ -22,8 +22,10 @@ def cmd_init(args):
 
 
 def cmd_backup(args):
-    snapshot, added, problems = backup(
-        Repo.open(args.repo), args.source, full=args.full, exclude=args.exclude)
+    repo = Repo.open(args.repo)
+    with repo.lock():
+        snapshot, added, problems = backup(
+            repo, args.source, full=args.full, exclude=args.exclude)
     total = sum(f["size"] for f in snapshot["files"])
     print(f"Snapshot {snapshot['id']}: {len(snapshot['files'])} files, "
           f"{human(total)}, {human(added)} added")

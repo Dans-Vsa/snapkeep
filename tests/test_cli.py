@@ -42,6 +42,15 @@ class CliTest(TempCase):
         self.assertEqual(code, 2)
         self.assertIn("exclude pattern", err)
 
+    def test_writers_wait_for_nobody(self):
+        self.write("a", b"1")
+        with self.repo.lock():
+            code, _, err = self.run_cli("backup", self.repo.path, self.source)
+            self.assertEqual(self.run_cli("list", self.repo.path)[0], 0)
+        self.assertEqual(code, 2)
+        self.assertIn("in use", err)
+        self.assertEqual(self.objects(), [])
+
     def test_diff(self):
         self.write("a", b"1")
         self.write("b", b"1")
