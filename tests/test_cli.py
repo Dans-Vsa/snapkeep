@@ -42,7 +42,7 @@ class CliTest(TempCase):
         self.assertEqual(code, 2)
         self.assertIn("exclude pattern", err)
 
-    def test_writers_wait_for_nobody(self):
+    def test_writers_are_refused_while_locked(self):
         self.write("a", b"1")
         with self.repo.lock():
             code, _, err = self.run_cli("backup", self.repo.path, self.source)
@@ -78,6 +78,20 @@ class CliTest(TempCase):
         self.assertEqual(code, 1)
         self.assertIn("Restored 0 of 1", out)
         self.assertIn("warning: a:", err)
+
+    def test_check(self):
+        self.write("a", b"a")
+        repo = self.repo.path
+        self.run_cli("backup", repo, self.source)
+        code, out, _ = self.run_cli("check", repo)
+        self.assertEqual((code, out), (0, "Checked 1 snapshots and 1 objects: 0 problems\n"))
+        self.objects()[0].write_bytes(b"junk")
+        self.assertEqual(self.run_cli("check", repo)[0], 1)
+        self.assertEqual(len(self.objects()), 1)
+        code, _, err = self.run_cli("check", repo, "--repair")
+        self.assertEqual(code, 1)
+        self.assertIn("damaged, removed (a in ", err)
+        self.assertEqual(self.objects(), [])
 
     def test_human_sizes(self):
         self.assertEqual([human(n) for n in (0, 1023, 1536, 5 * 1024**4)],

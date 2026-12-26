@@ -2,9 +2,11 @@
 
 import argparse
 import sys
+from contextlib import nullcontext
 from datetime import datetime
 
 from . import __version__
+from .maintenance import check
 from .repo import Repo, RepoError
 from .snapshot import backup, diff, restore
 
@@ -59,6 +61,14 @@ def cmd_restore(args):
     return report(problems)
 
 
+def cmd_check(args):
+    repo = Repo.open(args.repo)
+    with repo.lock() if args.repair else nullcontext():
+        snapshots, objects, problems = check(repo, repair=args.repair)
+    print(f"Checked {snapshots} snapshots and {objects} objects: {len(problems)} problems")
+    return report(problems)
+
+
 def report(problems):
     for problem in problems:
         print(f"warning: {problem}", file=sys.stderr)
@@ -93,6 +103,9 @@ def build_parser():
     command("restore", cmd_restore, "write a snapshot into a new or empty folder",
             ("snapshot", "snapshot id, unique id prefix, or 'latest'"),
             ("target", "folder to restore into"))
+    sub = command("check", cmd_check, "read the whole repository back and report damage")
+    sub.add_argument("--repair", action="store_true",
+                     help="delete damaged objects so that the next backup stores them again")
     return parser
 
 
