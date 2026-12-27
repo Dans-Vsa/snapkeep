@@ -1,5 +1,7 @@
 # snapkeep
 
+[![CI](https://github.com/Dans-Vsa/snapkeep/actions/workflows/ci.yml/badge.svg)](https://github.com/Dans-Vsa/snapkeep/actions/workflows/ci.yml)
+
 Back up a folder as many times as you like without storing the same file twice.
 
 snapkeep takes snapshots of a folder into a repository on any drive. Each file's content is
@@ -19,7 +21,8 @@ written with the Python standard library only.
 - [x] Check a whole repository and repair damaged content
 - [x] Retention rules for old snapshots, and freeing the space they used
 - [x] Locking, so two commands cannot change a repository at the same time
-- [ ] CI, changelog, v1.0.0
+- [x] First backups store several files at a time
+- [x] CI on Linux and Windows, see the [changelog](CHANGELOG.md)
 
 ## Tech stack
 
@@ -153,6 +156,7 @@ snapkeep/
   maintenance.py check, forget and prune
   __main__.py    command line
 tests/           unittest suite
+.github/         CI workflow
 ```
 
 ## Tests
@@ -160,6 +164,9 @@ tests/           unittest suite
 ```powershell
 python -m unittest
 ```
+
+CI runs the tests on Linux and Windows with Python 3.12 and 3.14, then backs up, checks and
+restores this repository with the installed command.
 
 ## License
 
