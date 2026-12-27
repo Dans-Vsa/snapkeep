@@ -1,5 +1,7 @@
 import hashlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from snapkeep.repo import CHUNK, DamagedError, Repo, RepoError
@@ -42,6 +44,23 @@ class RepoTest(TempCase):
         second = self.repo.add_file(self.write("b", b"same"))
         self.assertGreater(first[2], 0)
         self.assertEqual(second[2], 0)
+        self.assertEqual(len(self.objects()), 1)
+        self.assertEqual(list(self.repo.tmp.iterdir()), [])
+
+    def test_same_content_from_two_threads_is_counted_once(self):
+        files = [self.write(name, b"same") for name in "ab"]
+        # Hold both threads after they saw that the object does not exist yet.
+        barrier, flush = threading.Barrier(2, timeout=10), Repo._flush
+
+        def flush_together(out):
+            flush(out)
+            barrier.wait()
+
+        with mock.patch.object(Repo, "_flush", staticmethod(flush_together)):
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(self.repo.add_file, files))
+        self.assertEqual(results[0][0], results[1][0])
+        self.assertEqual(sorted(added > 0 for _, _, added in results), [False, True])
         self.assertEqual(len(self.objects()), 1)
         self.assertEqual(list(self.repo.tmp.iterdir()), [])
 

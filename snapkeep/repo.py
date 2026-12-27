@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,6 +35,7 @@ class Repo:
         self.objects = self.path / "objects"
         self.snapshots = self.path / "snapshots"
         self.tmp = self.path / "tmp"
+        self._publish = threading.Lock()
 
     @classmethod
     def init(cls, path):
@@ -75,7 +77,10 @@ class Repo:
                     msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
 
     def add_file(self, source):
-        """Store a file's content. Returns (digest, size, bytes added to the repository)."""
+        """Store a file's content. Returns (digest, size, bytes added to the repository).
+
+        Safe to call from several threads.
+        """
         sha, size, packer = hashlib.sha256(), 0, zlib.compressobj()
         with open(source, "rb") as src, self._temp_file() as (out, temp):
             while chunk := self._read(src):
@@ -89,7 +94,12 @@ class Repo:
                 return digest, size, 0
             final.parent.mkdir(exist_ok=True)
             stored = out.tell()
-            self._commit(out, temp, final)
+            self._flush(out)
+            # Another thread may have stored the same content since the check above.
+            with self._publish:
+                if final.exists():
+                    return digest, size, 0
+                os.replace(temp, final)
         return digest, size, stored
 
     def has(self, digest):
@@ -210,7 +220,8 @@ class Repo:
     def _write_json(self, final, data):
         with self._temp_file() as (out, temp):
             out.write(json.dumps(data, indent=1).encode())
-            self._commit(out, temp, final)
+            self._flush(out)
+            os.replace(temp, final)
 
     @contextmanager
     def _temp_file(self):
@@ -222,9 +233,8 @@ class Repo:
             Path(temp).unlink(missing_ok=True)
 
     @staticmethod
-    def _commit(out, temp, final):
-        """Flush to disk, then rename: a crash never leaves a half-written file at final."""
+    def _flush(out):
+        """Force a temporary file to disk, so that renaming it never exposes half a file."""
         out.flush()
         os.fsync(out.fileno())
         out.close()
-        os.replace(temp, final)
