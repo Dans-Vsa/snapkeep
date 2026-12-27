@@ -38,7 +38,7 @@ class SnapshotTest(TempCase):
     def backup_counting_reads(self, **options):
         with mock.patch.object(Repo, "add_file", autospec=True, side_effect=Repo.add_file) as add:
             snapshot, _, problems = backup(self.repo, self.source, **options)
-        self.reads = [call.args[1].name for call in add.call_args_list]
+        self.reads = sorted(call.args[1].name for call in add.call_args_list)
         return snapshot, problems
 
     def test_unchanged_files_are_not_read_again(self):
@@ -157,6 +157,16 @@ class SnapshotTest(TempCase):
             with self.assertRaises(OSError):
                 backup(self.repo, self.source)
         self.assertEqual(self.repo.list_snapshots(), [])
+
+    def test_many_files_keep_their_order_and_content(self):
+        for number in range(60):
+            self.write(f"{number:02}", b"%d" % (number % 20))
+        snapshot, added, problems = backup(self.repo, self.source)
+        self.assertEqual(problems, [])
+        self.assertEqual([f["path"] for f in snapshot["files"]], [f"{n:02}" for n in range(60)])
+        self.assertEqual(added, sum(p.stat().st_size for p in self.objects()))
+        self.assertEqual(restore(self.repo, snapshot, self.root / "out"), (60, []))
+        self.assertEqual((self.root / "out/47").read_bytes(), b"7")
 
     def test_links_are_skipped_with_a_warning(self):
         outside = self.root / "outside"

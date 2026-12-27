@@ -3,6 +3,7 @@
 import os
 import secrets
 import stat
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
@@ -10,6 +11,9 @@ from .repo import RepoError
 
 # Coarsest file time step in common use (FAT), in nanoseconds.
 CLOCK_STEP = 2 * 10**9
+
+# Opening and flushing small files is mostly waiting, so a few threads help even with one CPU.
+THREADS = 4
 
 
 def backup(repo, source, full=False, exclude=()):
@@ -29,7 +33,7 @@ def backup(repo, source, full=False, exclude=()):
         raise RepoError("the source folder is inside the repository")
 
     created = datetime.now(timezone.utc)
-    files, dirs, problems, added = [], [], [], 0
+    paths, files, dirs, problems, added = [], [], [], [], 0
     known = {}
     if not full:
         try:
@@ -60,35 +64,41 @@ def backup(repo, source, full=False, exclude=()):
             dirs.append(path.relative_to(source).as_posix())
         subdirs[:] = keep
 
-        for name in sorted(names):
-            path = folder / name
-            if excluded(path):
-                continue
-            try:
-                info = path.lstat()
-                if not stat.S_ISREG(info.st_mode):
-                    problems.append(f"{path}: not a regular file, skipped")
-                    continue
-                name = path.relative_to(source).as_posix()
-                digest = known.get((name, info.st_size, info.st_mtime_ns))
-                if digest and repo.has(digest):
-                    size, stored = info.st_size, 0
-                else:
-                    digest, size, stored = repo.add_file(path)
-            except OSError as error:
-                # A full disk or lost drive hits the repository, not one file: stop there.
-                if error.filename is None or Path(error.filename) != path:
-                    raise
-                problems.append(f"{path}: {error.strerror}")
-                continue
-            added += stored
-            files.append({
-                "path": name,
-                "size": size,
-                "mtime_ns": info.st_mtime_ns,
-                "mode": stat.S_IMODE(info.st_mode),
-                "sha256": digest,
-            })
+        paths += [folder / name for name in sorted(names) if not excluded(folder / name)]
+
+    def store(path):
+        """Returns (snapshot entry, bytes added, problem); the entry is None on a problem."""
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                return None, 0, f"{path}: not a regular file, skipped"
+            name = path.relative_to(source).as_posix()
+            digest = known.get((name, info.st_size, info.st_mtime_ns))
+            if digest and repo.has(digest):
+                size, stored = info.st_size, 0
+            else:
+                digest, size, stored = repo.add_file(path)
+        except OSError as error:
+            # A full disk or lost drive hits the repository, not one file: stop there.
+            if error.filename is None or Path(error.filename) != path:
+                raise
+            return None, 0, f"{path}: {error.strerror}"
+        return {
+            "path": name,
+            "size": size,
+            "mtime_ns": info.st_mtime_ns,
+            "mode": stat.S_IMODE(info.st_mode),
+            "sha256": digest,
+        }, stored, None
+
+    # map() keeps the order of paths, and cancels the files still waiting if one raises.
+    with ThreadPoolExecutor(THREADS) as pool:
+        for entry, stored, problem in pool.map(store, paths):
+            if problem:
+                problems.append(problem)
+            else:
+                files.append(entry)
+                added += stored
 
     snapshot = {
         "id": f"{created:%Y%m%d-%H%M%S}-{secrets.token_hex(2)}",
